@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `--no-semantics` runs `testWidgets` without the semantics tree, when the project installs `HottestBinding` from the new [hottest_binding](hottest_binding) package.
+  It saved 9% of the test CPU of wger.
+
 ## 0.1.0
 
 - First release.

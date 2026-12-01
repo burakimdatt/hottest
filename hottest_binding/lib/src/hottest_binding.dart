@@ -16,6 +16,10 @@ import 'package:flutter_test/flutter_test.dart';
 /// }
 /// ```
 ///
+/// With the environment variable `HOTTEST_NO_SEMANTICS` set, which
+/// `hottest --no-semantics` sets, `testWidgets` runs without the semantics
+/// tree, see [ensureSemantics].
+///
 /// With the environment variable `HOTTEST_BINDING_OFF` set it does what
 /// [AutomatedTestWidgetsFlutterBinding] does, to tell whether a test fails
 /// because of it.
@@ -39,6 +43,35 @@ class HottestBinding extends AutomatedTestWidgetsFlutterBinding {
   }
 
   static final bool _off = Platform.environment.containsKey('HOTTEST_BINDING_OFF');
+  static final bool _noSemantics = !_off && Platform.environment.containsKey('HOTTEST_NO_SEMANTICS');
+
+  /// Without the semantics tree for the handle `testWidgets` opens for every
+  /// test, when `HOTTEST_NO_SEMANTICS` is set.
+  ///
+  /// Keeping the tree up to date in every frame takes 6-9% of the CPU of
+  /// widget tests, and most tests never read it. A test that does calls
+  /// `tester.ensureSemantics()` in its body, which keeps working.
+  /// `testWidgets(semanticsEnabled: true)` can't be told apart from the
+  /// default, and runs without the tree too.
+  @override
+  SemanticsHandle ensureSemantics() {
+    if (_noSemantics) {
+      if (_isTestWidgetsDefault()) {
+        return _NoSemanticsHandle();
+      }
+    }
+    return super.ensureSemantics();
+  }
+
+  /// Whether `testWidgets` asks for semantics, which it does just before it
+  /// runs the test body, through `WidgetController.ensureSemantics`.
+  bool _isTestWidgetsDefault() {
+    if (inTest) {
+      return false;
+    }
+    final frames = StackTrace.current.toString().split('\n').take(5);
+    return frames.any((frame) => frame.contains('testWidgets.') && frame.contains('widget_tester.dart'));
+  }
 
   @override
   PipelineOwner createRootPipelineOwner() {
@@ -145,4 +178,9 @@ void _forbidSnapshots(SnapshotController controller) {
 
   controller.addListener(forbid);
   forbid();
+}
+
+class _NoSemanticsHandle implements SemanticsHandle {
+  @override
+  void dispose() {}
 }
