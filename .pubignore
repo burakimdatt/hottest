@@ -4,3 +4,6 @@ build/
 
 # The benchmark runs from a checkout, with gigabytes of apps and results.
 benchmark/
+
+# Its own package, published on its own.
+hottest_binding/

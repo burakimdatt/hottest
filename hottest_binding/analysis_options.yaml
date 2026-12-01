@@ -1,0 +1,14 @@
+include: package:lint/package.yaml
+
+analyzer:
+  exclude:
+    # What a hottest run on this repository writes.
+    - build/**
+
+formatter:
+  page_width: 120
+
+linter:
+  rules:
+    # A binding is created by ensureInitialized, like Flutter's own.
+    prefer_constructors_over_static_methods: false
