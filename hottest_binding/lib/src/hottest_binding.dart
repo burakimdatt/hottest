@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -45,23 +46,59 @@ class HottestBinding extends AutomatedTestWidgetsFlutterBinding {
   static final bool _off = Platform.environment.containsKey('HOTTEST_BINDING_OFF');
   static final bool _noSemantics = !_off && Platform.environment.containsKey('HOTTEST_NO_SEMANTICS');
 
-  /// Without the semantics tree for the handle `testWidgets` opens for every
-  /// test, when `HOTTEST_NO_SEMANTICS` is set.
+  /// Defers the semantics tree `testWidgets` asks for in every test, when
+  /// `HOTTEST_NO_SEMANTICS` is set, until the test reads [semanticsEnabled].
   ///
-  /// Keeping the tree up to date in every frame takes 6-9% of the CPU of
-  /// widget tests, and most tests never read it. A test that does calls
-  /// `tester.ensureSemantics()` in its body, which keeps working.
-  /// `testWidgets(semanticsEnabled: true)` can't be told apart from the
-  /// default, and runs without the tree too.
+  /// Keeping the tree up to date in every frame takes 6-12% of the CPU of
+  /// widget tests, and most tests never read it. `tester.getSemantics`,
+  /// `tester.semantics` and `find.bySemanticsLabel` ask [semanticsEnabled]
+  /// first, which builds the tree. `find.semantics`, `meetsGuideline` and
+  /// `debugSemantics` don't, and need `tester.ensureSemantics()` in the test.
   @override
   SemanticsHandle ensureSemantics() {
     if (_noSemantics) {
       if (_isTestWidgetsDefault()) {
-        return _NoSemanticsHandle();
+        return _deferredSemantics = _DeferredSemanticsHandle(this);
       }
     }
-    return super.ensureSemantics();
+    return _enableSemantics();
   }
+
+  /// A semantics handle, with the tree built at once when it turns semantics
+  /// on, as a test reads it right away. With `testWidgets` building it in
+  /// every frame, it is always there.
+  SemanticsHandle _enableSemantics() {
+    final wasEnabled = super.semanticsEnabled;
+    // Before the handle, which schedules a frame for the new tree.
+    final treeIsDirty = hasScheduledFrame;
+    final handle = super.ensureSemantics();
+    if (!wasEnabled) {
+      // Only on the tree of the last frame. A frame that is drawn or due ends
+      // with its own flush, and the tree may not be laid out before it.
+      if (schedulerPhase == SchedulerPhase.idle) {
+        if (!treeIsDirty) {
+          rootPipelineOwner.flushSemantics();
+        }
+      }
+    }
+    return handle;
+  }
+
+  _DeferredSemanticsHandle? _deferredSemantics;
+
+  @override
+  bool get semanticsEnabled {
+    final deferred = _deferredSemantics;
+    if (deferred != null) {
+      // Before the handle, whose listeners ask again.
+      _deferredSemantics = null;
+      deferred._handle = _enableSemantics();
+    }
+    return super.semanticsEnabled;
+  }
+
+  /// [semanticsEnabled] without building a deferred tree, for the pipeline.
+  bool get _semanticsEnabledNow => super.semanticsEnabled;
 
   /// Whether `testWidgets` asks for semantics, which it does just before it
   /// runs the test body, through `WidgetController.ensureSemantics`.
@@ -151,6 +188,32 @@ final class _RootPipelineOwner extends PipelineOwner {
     _binding._beforePaint();
     super.flushPaint();
   }
+
+  @override
+  void attach(PipelineManifold manifold) {
+    // The pipeline owners below get the manifold of this one. They create
+    // their semantics owner by it, which must not build a deferred tree.
+    super.attach(_Manifold(manifold, _binding));
+  }
+}
+
+final class _Manifold implements PipelineManifold {
+  _Manifold(this._manifold, this._binding);
+
+  final PipelineManifold _manifold;
+  final HottestBinding _binding;
+
+  @override
+  bool get semanticsEnabled => _binding._semanticsEnabledNow;
+
+  @override
+  void requestVisualUpdate() => _manifold.requestVisualUpdate();
+
+  @override
+  void addListener(VoidCallback listener) => _manifold.addListener(listener);
+
+  @override
+  void removeListener(VoidCallback listener) => _manifold.removeListener(listener);
 }
 
 /// The snapshot controllers already kept from snapshotting.
@@ -180,7 +243,20 @@ void _forbidSnapshots(SnapshotController controller) {
   forbid();
 }
 
-class _NoSemanticsHandle implements SemanticsHandle {
+/// The semantics handle of `testWidgets`, which only holds a real one once
+/// the test asked for semantics.
+class _DeferredSemanticsHandle implements SemanticsHandle {
+  _DeferredSemanticsHandle(this._binding);
+
+  final HottestBinding _binding;
+  SemanticsHandle? _handle;
+
   @override
-  void dispose() {}
+  void dispose() {
+    if (identical(_binding._deferredSemantics, this)) {
+      _binding._deferredSemantics = null;
+    }
+    _handle?.dispose();
+    _handle = null;
+  }
 }
