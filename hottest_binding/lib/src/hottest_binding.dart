@@ -17,9 +17,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// }
 /// ```
 ///
-/// With the environment variable `HOTTEST_NO_SEMANTICS` set, which
-/// `hottest --no-semantics` sets, `testWidgets` runs without the semantics
-/// tree, see [ensureSemantics].
+/// `testWidgets` runs without the semantics tree until a test reads it, see
+/// [ensureSemantics].
 ///
 /// With the environment variable `HOTTEST_BINDING_OFF` set it does what
 /// [AutomatedTestWidgetsFlutterBinding] does, to tell whether a test fails
@@ -44,19 +43,19 @@ class HottestBinding extends AutomatedTestWidgetsFlutterBinding {
   }
 
   static final bool _off = Platform.environment.containsKey('HOTTEST_BINDING_OFF');
-  static final bool _noSemantics = !_off && Platform.environment.containsKey('HOTTEST_NO_SEMANTICS');
 
-  /// Defers the semantics tree `testWidgets` asks for in every test, when
-  /// `HOTTEST_NO_SEMANTICS` is set, until the test reads [semanticsEnabled].
+  /// Defers the semantics tree `testWidgets` asks for in every test until the
+  /// test reads [semanticsEnabled].
   ///
   /// Keeping the tree up to date in every frame takes 6-12% of the CPU of
   /// widget tests, and most tests never read it. `tester.getSemantics`,
   /// `tester.semantics` and `find.bySemanticsLabel` ask [semanticsEnabled]
   /// first, which builds the tree. `find.semantics`, `meetsGuideline` and
-  /// `debugSemantics` don't, and need `tester.ensureSemantics()` in the test.
+  /// `debugSemantics` don't, and need `tester.ensureSemantics()` at the start
+  /// of the test.
   @override
   SemanticsHandle ensureSemantics() {
-    if (_noSemantics) {
+    if (!_off) {
       if (_isTestWidgetsDefault()) {
         return _deferredSemantics = _DeferredSemanticsHandle(this);
       }
@@ -69,16 +68,14 @@ class HottestBinding extends AutomatedTestWidgetsFlutterBinding {
   /// every frame, it is always there.
   SemanticsHandle _enableSemantics() {
     final wasEnabled = super.semanticsEnabled;
-    // Before the handle, which schedules a frame for the new tree.
-    final treeIsDirty = hasScheduledFrame;
     final handle = super.ensureSemantics();
     if (!wasEnabled) {
-      // Only on the tree of the last frame. A frame that is drawn or due ends
-      // with its own flush, and the tree may not be laid out before it.
+      // A frame that is drawn ends with its own flush.
       if (schedulerPhase == SchedulerPhase.idle) {
-        if (!treeIsDirty) {
-          rootPipelineOwner.flushSemantics();
-        }
+        // The tree needs its render objects laid out, which changes since the
+        // last frame may have undone.
+        rootPipelineOwner.flushLayout();
+        rootPipelineOwner.flushSemantics();
       }
     }
     return handle;

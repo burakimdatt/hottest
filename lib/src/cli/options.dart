@@ -30,7 +30,6 @@ const flagOptions = {
   'isolate-files',
   'fresh-worker-per-test',
   'allow-network',
-  'semantics',
   'check-static-state',
   'force-compile',
   'verbose',
@@ -81,7 +80,6 @@ class Options {
     required this.coveragePath,
     required this.isolateFiles,
     required this.allowNetwork,
-    required this.semantics,
     required this.sdk,
     this.fillPackageKernelsAfter,
     this.help = false,
@@ -134,7 +132,6 @@ class Options {
       watch: watch,
       freshWorkerPerTest: args.flag('fresh-worker-per-test'),
       allowNetwork: args.flag('allow-network'),
-      semantics: args.flag('semantics', orElse: true),
       checkStaticState: args.flag('check-static-state'),
       verbose: args.flag('verbose'),
       totalShards: totalShards,
@@ -223,10 +220,6 @@ class Options {
 
   /// Tests may reach the network, see `_NoNetwork` in the worker.
   final bool allowNetwork;
-
-  /// `--no-semantics`: testWidgets runs without the semantics tree, when the
-  /// project installs hottest_binding's `HottestBinding`.
-  final bool semantics;
 
   /// The SDK to run with instead of the one the project's packages were
   /// resolved with: a Flutter or Dart SDK directory, a `flutter` or `dart`

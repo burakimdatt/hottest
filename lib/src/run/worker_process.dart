@@ -63,7 +63,6 @@ class Worker {
           if (files != null) 'HOTTEST_FILES': files.join('\n'),
           if (!locate) 'HOTTEST_LOCATE': 'false',
           if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
-          if (!options.semantics) 'HOTTEST_NO_SEMANTICS': 'true',
         },
       );
       return Worker._(id, process);
@@ -94,7 +93,6 @@ class Worker {
         // flutter test always runs its tests with --chain-stack-traces.
         'HOTTEST_CHAIN_STACK_TRACES': 'true',
         if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
-        if (!options.semantics) 'HOTTEST_NO_SEMANTICS': 'true',
         // The flutter script sets it, and flutter_tester inherits it there.
         if (sdk.flutterRoot != null) 'FLUTTER_ROOT': sdk.flutterRoot!,
         ...?testConfigEnvironment,
