@@ -106,8 +106,6 @@ void keepNewestKernels(Directory directory, int count) {
 /// One kernel per SDK, compile options and lockfile.
 
 String kernelCachePath(Sdk sdk, Options options) {
-  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-  final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
   final lockfile = File(lockfilePath);
   final key = stableHash([
     // The kernel names the project's files by their paths.
@@ -118,5 +116,5 @@ String kernelCachePath(Sdk sdk, Options options) {
     ...compileFlags(sdk, options),
     if (lockfile.existsSync()) lockfile.readAsStringSync(),
   ]);
-  return '$cache/hottest/kernel/$key.dill';
+  return '$cacheRoot/kernel/$key.dill';
 }

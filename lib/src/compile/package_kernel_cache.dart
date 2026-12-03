@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:hottest/src/cli/cache.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/package_kernels.dart';
@@ -46,11 +47,9 @@ class PackageKernels {
           name: PackageNode(version: node.version, dependencies: node.dependencies, files: unpinned[name] ?? ''),
       };
       final compile = [sdk.frontendServer, ...compileFlags(sdk, options)].join(' ');
-      final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-      final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
       final roots = {...(json['roots'] as List? ?? const []).cast<String>()};
       return PackageKernels._(
-        Directory('$cache/hottest/packages'),
+        Directory('$cacheRoot/packages'),
         {
           for (final MapEntry(key: name, value: files) in unpinned.entries)
             if (files == null) name,
@@ -206,7 +205,7 @@ class PackageKernels {
         File('${kernel.path}.libraries').renameSync('$target.libraries');
         kernel.renameSync(target);
       }
-      keepRecentPackageKernels(_directory, maxBytes: 4 << 30);
+      keepRecentPackageKernels(_directory, maxBytes: packageKernelBudget());
     } on Object catch (error, stackTrace) {
       stderr.writeln('Could not cache the kernels of ${missing.length} packages: $error\n$stackTrace');
     } finally {
@@ -251,21 +250,4 @@ String? unpinnedFiles(Sdk sdk, PackageConfig config, String name) {
 Set<String> librariesOf(File kernel) {
   final list = File('${kernel.path}.libraries');
   return list.existsSync() ? list.readAsLinesSync().toSet() : const {};
-}
-
-/// Deletes the least recently used package kernels beyond [maxBytes].
-void keepRecentPackageKernels(Directory directory, {required int maxBytes}) {
-  final kernels = directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dilp')).toList()
-    ..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
-  var bytes = 0;
-  for (final kernel in kernels) {
-    bytes += kernel.lengthSync();
-    if (bytes > maxBytes) {
-      kernel.deleteSync();
-      final libraries = File('${kernel.path}.libraries');
-      if (libraries.existsSync()) {
-        libraries.deleteSync();
-      }
-    }
-  }
 }
