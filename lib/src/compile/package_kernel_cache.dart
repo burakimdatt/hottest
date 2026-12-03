@@ -46,7 +46,13 @@ class PackageKernels {
         for (final MapEntry(key: name, value: node) in graph.entries)
           name: PackageNode(version: node.version, dependencies: node.dependencies, files: unpinned[name] ?? ''),
       };
-      final compile = [sdk.frontendServer, ...compileFlags(sdk, options)].join(' ');
+      final compile = [
+        sdk.frontendServer,
+        ...compileFlags(sdk, options),
+        // Kernels cached before their lists came from the depfile can list
+        // libraries they lack.
+        'lists from the depfile',
+      ].join(' ');
       final roots = {...(json['roots'] as List? ?? const []).cast<String>()};
       return PackageKernels._(
         Directory('$cacheRoot/packages'),
@@ -170,15 +176,21 @@ class PackageKernels {
       // the new kernel then covers every program the newest covered, and
       // [seed], which takes the newest, starts each of them from one that
       // has all it needs.
+      // A list names parts too, which can't be imported.
       final extra = {
         for (final name in missing)
-          for (final kernel in _variantsOf(name).take(1)) ...librariesOf(kernel),
+          for (final kernel in _variantsOf(name).take(1))
+            for (final library in librariesOf(kernel))
+              if (!_isPart(library)) library,
       };
-      var result = await _compileSplit(sdk, options, temporary, entry, extra);
+      var out = Directory('${temporary.path}/superset');
+      var result = await _compileSplit(sdk, options, out, entry, extra);
       if (result.exitCode != 0 && extra.isNotEmpty) {
         // A library of another program that does not compile here, cache
-        // this program's alone.
-        result = await _compileSplit(sdk, options, temporary, entry, const {});
+        // this program's alone. In a folder of its own: a failed compile
+        // can leave kernels behind.
+        out = Directory('${temporary.path}/own');
+        result = await _compileSplit(sdk, options, out, entry, const {});
       }
       if (result.exitCode != 0) {
         // The compile of the tests reports its own errors, these kernels are
@@ -190,9 +202,9 @@ class PackageKernels {
       // What this compile reached, which its kernels hold. The sources of the
       // tests' compile can list more: it keeps the libraries of the kernels
       // it started from, which this compile does not.
-      final reached = _used(depfileInputs(File('${temporary.path}/program.dill.d')));
+      final reached = _used(depfileInputs(File('${out.path}/program.dill.d')));
       for (final name in missing) {
-        final kernel = File('${temporary.path}/program.dill-$name.dilp');
+        final kernel = File('${out.path}/program.dill-$name.dilp');
         if (!kernel.existsSync()) {
           // The incremental compile keeps the libraries of every kernel it
           // started from, also those of a package the program no longer
@@ -217,13 +229,29 @@ class PackageKernels {
     }
   }
 
+  /// Whether the file of the package [library] is a part, by its `part of`.
+  bool _isPart(String library) {
+    final uri = Uri.parse(library);
+    final package = _config.packages.where((it) => it.name == uri.pathSegments.first).firstOrNull;
+    if (package == null) {
+      return false;
+    }
+    try {
+      final source = File('${package.lib}${uri.pathSegments.skip(1).join('/')}').readAsStringSync();
+      return RegExp(r'^\s*part\s+of\b', multiLine: true).hasMatch(source);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   /// Compiles [entry] and the [extra] libraries into one kernel per package
-  /// in [temporary].
-  Future<ProcessResult> _compileSplit(Sdk sdk, Options options, Directory temporary, File entry, Set<String> extra) {
+  /// in [out].
+  Future<ProcessResult> _compileSplit(Sdk sdk, Options options, Directory out, File entry, Set<String> extra) {
+    out.createSync(recursive: true);
     var main = entry;
     if (extra.isNotEmpty) {
       // A kernel holds every library its program imports, used or not.
-      main = File('${temporary.path}/superset.dart')
+      main = File('${out.path}/superset.dart')
         ..writeAsStringSync(
           [
             for (final (index, library) in (extra.toList()..sort()).indexed) "import '$library' as _$index;",
@@ -238,9 +266,9 @@ class PackageKernels {
       '--packages',
       packageConfigPath,
       '--output-dill',
-      '${temporary.path}/program.dill',
+      '${out.path}/program.dill',
       '--depfile',
-      '${temporary.path}/program.dill.d',
+      '${out.path}/program.dill.d',
       main.path,
     ];
     if (Platform.isWindows) {
