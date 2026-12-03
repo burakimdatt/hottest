@@ -91,7 +91,7 @@ List<FileSystemEntity> _ownEntries(Directory root) {
   return [
     for (final entry in root.listSync(followLinks: false))
       if (const {'analysis', 'kernel', 'packages', 'native'}.contains(_nameOf(entry)) ||
-          (entry is Directory && RegExp(r'^dart-\d').hasMatch(_nameOf(entry))))
+          (entry is Directory && RegExp(r'^dart-\d+\.\d+\.\d+(-[\w.]+)?$').hasMatch(_nameOf(entry))))
         entry,
   ];
 }

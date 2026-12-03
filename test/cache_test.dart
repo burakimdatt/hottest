@@ -50,7 +50,7 @@ void main() {
       final root = Directory('${dir.path}/hottest')..createSync();
       final elsewhere = Directory('${dir.path}/elsewhere')..createSync();
       File('${elsewhere.path}/keep.dilp').writeAsStringSync('not ours');
-      for (final name in ['analysis', 'kernel', 'dart-3.12.0']) {
+      for (final name in ['analysis', 'kernel', 'dart-3.12.0', 'dart-3-project-notes']) {
         File('${root.path}/$name/a.dill')
           ..createSync(recursive: true)
           ..writeAsStringSync('12345');
@@ -62,10 +62,11 @@ void main() {
 
       expect(cleanCache(root), 15);
 
-      expect(root.listSync().map((it) => it.uri.pathSegments.last).toSet(), {
+      expect(root.listSync().map((it) => it.path.split(Platform.pathSeparator).last).toSet(), {
         'max_size',
         'notes.txt',
         'dart-notes.txt',
+        'dart-3-project-notes',
       });
       expect(File('${elsewhere.path}/keep.dilp').existsSync(), isTrue);
       // Symlinks on Windows need Developer Mode or admin rights.

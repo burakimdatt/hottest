@@ -248,6 +248,10 @@ String? unpinnedFiles(Sdk sdk, PackageConfig config, String name) {
 
 /// The libraries a cached package kernel holds.
 Set<String> librariesOf(File kernel) {
-  final list = File('${kernel.path}.libraries');
-  return list.existsSync() ? list.readAsLinesSync().toSet() : const {};
+  try {
+    return File('${kernel.path}.libraries').readAsLinesSync().toSet();
+  } on FileSystemException {
+    // Missing, or trimmed by another run meanwhile: it covers nothing.
+    return const {};
+  }
 }

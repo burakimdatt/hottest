@@ -57,7 +57,19 @@ class KernelCache {
     }
   }
 
+  /// Whether [store] added a kernel, which [storeTimings] trims the cache
+  /// for, after the tests instead of before.
+  var _stored = false;
+
   void storeTimings() {
+    if (_stored) {
+      try {
+        // A new project kernel takes from what the package kernels may use.
+        trimPackageKernels();
+      } on FileSystemException {
+        // Another run trims the same files, the next one keeps to the limit.
+      }
+    }
     for (final name in _timingFiles) {
       final own = File('$outDir/$name');
       if (!own.existsSync()) {
@@ -84,8 +96,7 @@ class KernelCache {
       dill.copySync(temporary.path);
       temporary.renameSync(_file.path);
       keepNewestKernels(_file.parent, 4);
-      // A new project kernel takes from what the package kernels may use.
-      trimPackageKernels();
+      _stored = true;
     } on FileSystemException catch (error) {
       stderr.writeln('Could not cache the compiled tests in ${_file.parent.path}: ${error.message}');
     }
