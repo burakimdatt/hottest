@@ -166,21 +166,22 @@ class PackageKernels {
     final temporary = Directory('${_directory.path}/compiling-$pid');
     try {
       temporary.createSync(recursive: true);
-      final arguments = [
-        sdk.frontendServer,
-        ...compileFlags(sdk, options),
-        '--split-output-by-packages',
-        '--packages',
-        packageConfigPath,
-        '--output-dill',
-        '${temporary.path}/program.dill',
-        entry.path,
-      ];
-      final ProcessResult result;
-      if (Platform.isWindows) {
-        result = await Process.run(sdk.aotRuntime, arguments);
-      } else {
-        result = await Process.run('nice', ['-n', '10', sdk.aotRuntime, ...arguments]);
+      // The libraries of the newest kernel of each package, which this
+      // program does not reach. Compiled in too, the new kernel covers every
+      // program the newest covered, and [seed], which takes the newest,
+      // starts each of them from one that has all it needs.
+      final earlier = {
+        for (final name in missing)
+          name: {for (final kernel in _variantsOf(name).take(1)) ...librariesOf(kernel)}.difference(used[name]!),
+      };
+      var extra = {for (final libraries in earlier.values) ...libraries};
+      var result = await _compileSplit(sdk, options, temporary, entry, extra);
+      if (result.exitCode != 0 && extra.isNotEmpty) {
+        // A library of another program that does not compile here, cache
+        // this program's alone.
+        extra = {};
+        earlier.updateAll((_, _) => {});
+        result = await _compileSplit(sdk, options, temporary, entry, extra);
       }
       if (result.exitCode != 0) {
         // The compile of the tests reports its own errors, these kernels are
@@ -198,7 +199,7 @@ class PackageKernels {
           _unreachedMarker(name, used[name]!).createSync();
           continue;
         }
-        final libraries = used[name]!.toList()..sort();
+        final libraries = {...used[name]!, ...earlier[name]!}.toList()..sort();
         final target = '${_directory.path}/$name-${_keys[name]}-${stableHash(libraries)}.dilp';
         // The list first, a kernel without one would count as empty.
         File('${kernel.path}.libraries').writeAsStringSync(libraries.join('\n'));
@@ -213,6 +214,36 @@ class PackageKernels {
         temporary.deleteSync(recursive: true);
       }
     }
+  }
+
+  /// Compiles [entry] and the [extra] libraries into one kernel per package
+  /// in [temporary].
+  Future<ProcessResult> _compileSplit(Sdk sdk, Options options, Directory temporary, File entry, Set<String> extra) {
+    var main = entry;
+    if (extra.isNotEmpty) {
+      // A kernel holds every library its program imports, used or not.
+      main = File('${temporary.path}/superset.dart')
+        ..writeAsStringSync(
+          [
+            for (final (index, library) in (extra.toList()..sort()).indexed) "import '$library' as _$index;",
+            "export '${entry.absolute.uri}';",
+          ].join('\n'),
+        );
+    }
+    final arguments = [
+      sdk.frontendServer,
+      ...compileFlags(sdk, options),
+      '--split-output-by-packages',
+      '--packages',
+      packageConfigPath,
+      '--output-dill',
+      '${temporary.path}/program.dill',
+      main.path,
+    ];
+    if (Platform.isWindows) {
+      return Process.run(sdk.aotRuntime, arguments);
+    }
+    return Process.run('nice', ['-n', '10', sdk.aotRuntime, ...arguments]);
   }
 }
 
