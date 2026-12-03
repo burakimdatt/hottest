@@ -153,11 +153,18 @@ class PackageKernels {
     return used;
   }
 
-  /// The packages of [used] that no cached kernel covers.
+  /// The packages of [used] whose libraries the cached kernels do not hold,
+  /// all of them together.
+  ///
+  /// Together, because the sources of a compile seeded from another
+  /// program's kernel name that program's libraries too: after project B
+  /// started from project A's kernel, B uses A's libraries and its own, and
+  /// no single kernel holds both. A fill would only cache B's own kernel
+  /// again, on every switch between them.
   Set<String> _missing(Map<String, Set<String>> used) {
     return {
       for (final MapEntry(key: name, value: libraries) in used.entries)
-        if (!_variantsOf(name).any((kernel) => librariesOf(kernel).containsAll(libraries)) &&
+        if (!{for (final kernel in _variantsOf(name)) ...librariesOf(kernel)}.containsAll(libraries) &&
             !_unreachedMarker(name, libraries).existsSync())
           name,
     };
@@ -172,25 +179,23 @@ class PackageKernels {
     final temporary = Directory('${_directory.path}/compiling-$pid');
     try {
       temporary.createSync(recursive: true);
-      // The libraries of the newest kernel of each package, compiled in too:
-      // the new kernel then covers every program the newest covered, and
-      // [seed], which takes the newest, starts each of them from one that
-      // has all it needs.
-      // A list names parts too, which can't be imported.
-      final extra = {
-        for (final name in missing)
-          for (final kernel in _variantsOf(name).take(1))
-            for (final library in librariesOf(kernel))
-              if (!_isPart(library)) library,
-      };
-      var out = Directory('${temporary.path}/superset');
-      var result = await _compileSplit(sdk, options, out, entry, extra);
-      if (result.exitCode != 0 && extra.isNotEmpty) {
-        // A library of another program that does not compile here, cache
-        // this program's alone. In a folder of its own: a failed compile
-        // can leave kernels behind.
-        out = Directory('${temporary.path}/own');
-        result = await _compileSplit(sdk, options, out, entry, const {});
+      final arguments = [
+        sdk.frontendServer,
+        ...compileFlags(sdk, options),
+        '--split-output-by-packages',
+        '--packages',
+        packageConfigPath,
+        '--output-dill',
+        '${temporary.path}/program.dill',
+        '--depfile',
+        '${temporary.path}/program.dill.d',
+        entry.path,
+      ];
+      final ProcessResult result;
+      if (Platform.isWindows) {
+        result = await Process.run(sdk.aotRuntime, arguments);
+      } else {
+        result = await Process.run('nice', ['-n', '10', sdk.aotRuntime, ...arguments]);
       }
       if (result.exitCode != 0) {
         // The compile of the tests reports its own errors, these kernels are
@@ -202,9 +207,9 @@ class PackageKernels {
       // What this compile reached, which its kernels hold. The sources of the
       // tests' compile can list more: it keeps the libraries of the kernels
       // it started from, which this compile does not.
-      final reached = _used(depfileInputs(File('${out.path}/program.dill.d')));
+      final reached = _used(depfileInputs(File('${temporary.path}/program.dill.d')));
       for (final name in missing) {
-        final kernel = File('${out.path}/program.dill-$name.dilp');
+        final kernel = File('${temporary.path}/program.dill-$name.dilp');
         if (!kernel.existsSync()) {
           // The incremental compile keeps the libraries of every kernel it
           // started from, also those of a package the program no longer
@@ -212,7 +217,13 @@ class PackageKernels {
           _unreachedMarker(name, used[name]!).createSync();
           continue;
         }
-        final libraries = (reached[name] ?? used[name]!).toList()..sort();
+        final reachedLibraries = reached[name];
+        if (reachedLibraries == null) {
+          // A kernel whose libraries the depfile does not name, a list could
+          // claim what it lacks.
+          continue;
+        }
+        final libraries = reachedLibraries.toList()..sort();
         final target = '${_directory.path}/$name-${_keys[name]}-${stableHash(libraries)}.dilp';
         // The list first, a kernel without one would count as empty.
         File('${kernel.path}.libraries').writeAsStringSync(libraries.join('\n'));
@@ -227,54 +238,6 @@ class PackageKernels {
         temporary.deleteSync(recursive: true);
       }
     }
-  }
-
-  /// Whether the file of the package [library] is a part, by its `part of`.
-  bool _isPart(String library) {
-    final uri = Uri.parse(library);
-    final package = _config.packages.where((it) => it.name == uri.pathSegments.first).firstOrNull;
-    if (package == null) {
-      return false;
-    }
-    try {
-      final source = File('${package.lib}${uri.pathSegments.skip(1).join('/')}').readAsStringSync();
-      return RegExp(r'^\s*part\s+of\b', multiLine: true).hasMatch(source);
-    } on FileSystemException {
-      return false;
-    }
-  }
-
-  /// Compiles [entry] and the [extra] libraries into one kernel per package
-  /// in [out].
-  Future<ProcessResult> _compileSplit(Sdk sdk, Options options, Directory out, File entry, Set<String> extra) {
-    out.createSync(recursive: true);
-    var main = entry;
-    if (extra.isNotEmpty) {
-      // A kernel holds every library its program imports, used or not.
-      main = File('${out.path}/superset.dart')
-        ..writeAsStringSync(
-          [
-            for (final (index, library) in (extra.toList()..sort()).indexed) "import '$library' as _$index;",
-            "export '${entry.absolute.uri}';",
-          ].join('\n'),
-        );
-    }
-    final arguments = [
-      sdk.frontendServer,
-      ...compileFlags(sdk, options),
-      '--split-output-by-packages',
-      '--packages',
-      packageConfigPath,
-      '--output-dill',
-      '${out.path}/program.dill',
-      '--depfile',
-      '${out.path}/program.dill.d',
-      main.path,
-    ];
-    if (Platform.isWindows) {
-      return Process.run(sdk.aotRuntime, arguments);
-    }
-    return Process.run('nice', ['-n', '10', sdk.aotRuntime, ...arguments]);
   }
 }
 
@@ -312,9 +275,26 @@ String? unpinnedFiles(Sdk sdk, PackageConfig config, String name) {
 /// which escapes a space in a path with a backslash.
 List<String> depfileInputs(File depfile) {
   final content = depfile.readAsStringSync();
-  final inputs = content.substring(content.indexOf(': ') + 2).trim();
-  return [for (final path in inputs.split(RegExp(r'(?<!\\) '))) path.replaceAll(r'\ ', ' ').replaceAll(r'\\', r'\')]
-    ..removeWhere((it) => it.isEmpty);
+  final inputs = content.substring(content.indexOf(': ') + 2).trimRight();
+  final paths = <String>[];
+  final path = StringBuffer();
+  for (var i = 0; i < inputs.length; i++) {
+    final char = inputs[i];
+    if (char == r'\' && i + 1 < inputs.length && (inputs[i + 1] == ' ' || inputs[i + 1] == r'\')) {
+      path.write(inputs[++i]);
+    } else if (char == ' ') {
+      if (path.isNotEmpty) {
+        paths.add(path.toString());
+        path.clear();
+      }
+    } else {
+      path.write(char);
+    }
+  }
+  if (path.isNotEmpty) {
+    paths.add(path.toString());
+  }
+  return paths;
 }
 
 /// The libraries a cached package kernel holds.
