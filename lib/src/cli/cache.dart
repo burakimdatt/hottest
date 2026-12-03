@@ -17,6 +17,17 @@ Usage: hottest cache                    Show where the cache is and its size.
 
 /// `hottest cache [clean | max-size [size]]`.
 int cacheCommand(List<String> args) {
+  try {
+    return _cacheCommand(args);
+  } on FileSystemException catch (error) {
+    // An unreadable cache, which hottest could not have written either.
+    final reason = error.osError == null ? '' : ', ${error.osError!.message}';
+    stderr.writeln('${error.message}: ${error.path}$reason');
+    return 1;
+  }
+}
+
+int _cacheCommand(List<String> args) {
   switch (args) {
     case []:
       final root = Directory(cacheRoot);
@@ -35,12 +46,7 @@ int cacheCommand(List<String> args) {
       return 0;
     case ['clean']:
       final root = Directory(cacheRoot);
-      try {
-        stdout.writeln('Deleted ${formatSize(cleanCache(root))} in ${root.path}');
-      } on FileSystemException catch (error) {
-        stderr.writeln('Could not delete ${error.path}: ${error.osError?.message ?? error.message}');
-        return 1;
-      }
+      stdout.writeln('Deleted ${formatSize(cleanCache(root))} in ${root.path}');
       return 0;
     case ['max-size']:
       stdout.writeln(formatSize(maxCacheBytes));
@@ -53,10 +59,7 @@ int cacheCommand(List<String> args) {
       }
       _maxSizeFile.parent.createSync(recursive: true);
       _maxSizeFile.writeAsStringSync('$bytes');
-      final packages = Directory('$cacheRoot/packages');
-      if (packages.existsSync()) {
-        keepRecentPackageKernels(packages, maxBytes: packageKernelBudget());
-      }
+      trimPackageKernels();
       stdout.writeln('The cache keeps to ${formatSize(bytes)} now.');
       return 0;
     default:
@@ -88,14 +91,17 @@ List<FileSystemEntity> _ownEntries(Directory root) {
   return [
     for (final entry in root.listSync(followLinks: false))
       if (const {'analysis', 'kernel', 'packages', 'native'}.contains(_nameOf(entry)) ||
-          _nameOf(entry).startsWith('dart-'))
+          (entry is Directory && RegExp(r'^dart-\d').hasMatch(_nameOf(entry))))
         entry,
   ];
 }
 
 /// The last segment of [entry]'s path, which ends in `\` on Windows when
 /// it comes from a listing.
-String _nameOf(FileSystemEntity entry) => baseName(entry.path.replaceFirst(RegExp(r'[/\\]$'), ''));
+String _nameOf(FileSystemEntity entry) {
+  final path = entry.path;
+  return baseName(path.endsWith(Platform.pathSeparator) ? path.substring(0, path.length - 1) : path);
+}
 
 /// The size the cache keeps to.
 int get maxCacheBytes {
@@ -120,6 +126,15 @@ int packageKernelBudget() {
   return maxCacheBytes - others.fold(0, (a, b) => a + b);
 }
 
+/// Trims the package kernels to what the rest of the cache leaves of its
+/// limit.
+void trimPackageKernels() {
+  final packages = Directory('$cacheRoot/packages');
+  if (packages.existsSync()) {
+    keepRecentPackageKernels(packages, maxBytes: packageKernelBudget());
+  }
+}
+
 /// Deletes the least recently used package kernels beyond [maxBytes].
 void keepRecentPackageKernels(Directory directory, {required int maxBytes}) {
   final kernels = directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dilp')).toList()
@@ -141,17 +156,24 @@ void keepRecentPackageKernels(Directory directory, {required int maxBytes}) {
 /// without those that a running hottest deletes meanwhile or that can't be
 /// read.
 int bytesIn(Directory directory) {
-  var bytes = 0;
+  final List<FileSystemEntity> entries;
   try {
-    for (final file in directory.listSync(recursive: true, followLinks: false).whereType<File>()) {
+    entries = directory.listSync(followLinks: false);
+  } on FileSystemException {
+    // Unreadable, or gone meanwhile. Its siblings still count.
+    return 0;
+  }
+  var bytes = 0;
+  for (final entry in entries) {
+    if (entry is Directory) {
+      bytes += bytesIn(entry);
+    } else if (entry is File) {
       try {
-        bytes += file.lengthSync();
+        bytes += entry.lengthSync();
       } on FileSystemException {
         // Gone or unreadable, it takes no space worth counting.
       }
     }
-  } on FileSystemException {
-    // An unreadable folder: the size of what was listed until then.
   }
   return bytes;
 }
