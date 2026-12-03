@@ -5,6 +5,7 @@ import 'package:hottest/src/cli/cache.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
+import 'package:hottest/src/compile/virtual_packages.dart';
 import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/paths.dart';
@@ -125,8 +126,12 @@ void keepNewestKernels(Directory directory, int count) {
 String kernelCachePath(Sdk sdk, Options options) {
   final lockfile = File(lockfilePath);
   final key = stableHash([
-    // The kernel names the project's files by their paths.
-    Directory.current.path,
+    // The kernel names the project's test files by their paths. Its packages
+    // are the same in every checkout, see [VirtualPackages].
+    if (Platform.environment.containsKey('HOTTEST_REAL_PATHS'))
+      Directory.current.path
+    else
+      VirtualPackages.current.currentDirectory,
     sdk.frontendServer,
     // The defines among them change constants, which a compile from the
     // kernel keeps.
