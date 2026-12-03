@@ -166,22 +166,19 @@ class PackageKernels {
     final temporary = Directory('${_directory.path}/compiling-$pid');
     try {
       temporary.createSync(recursive: true);
-      // The libraries of the newest kernel of each package, which this
-      // program does not reach. Compiled in too, the new kernel covers every
-      // program the newest covered, and [seed], which takes the newest,
-      // starts each of them from one that has all it needs.
-      final earlier = {
+      // The libraries of the newest kernel of each package, compiled in too:
+      // the new kernel then covers every program the newest covered, and
+      // [seed], which takes the newest, starts each of them from one that
+      // has all it needs.
+      final extra = {
         for (final name in missing)
-          name: {for (final kernel in _variantsOf(name).take(1)) ...librariesOf(kernel)}.difference(used[name]!),
+          for (final kernel in _variantsOf(name).take(1)) ...librariesOf(kernel),
       };
-      var extra = {for (final libraries in earlier.values) ...libraries};
       var result = await _compileSplit(sdk, options, temporary, entry, extra);
       if (result.exitCode != 0 && extra.isNotEmpty) {
         // A library of another program that does not compile here, cache
         // this program's alone.
-        extra = {};
-        earlier.updateAll((_, _) => {});
-        result = await _compileSplit(sdk, options, temporary, entry, extra);
+        result = await _compileSplit(sdk, options, temporary, entry, const {});
       }
       if (result.exitCode != 0) {
         // The compile of the tests reports its own errors, these kernels are
@@ -190,6 +187,10 @@ class PackageKernels {
         stderr.writeln('Could not cache the kernels of ${missing.length} packages:\n$output');
         return;
       }
+      // What this compile reached, which its kernels hold. The sources of the
+      // tests' compile can list more: it keeps the libraries of the kernels
+      // it started from, which this compile does not.
+      final reached = _used(depfileInputs(File('${temporary.path}/program.dill.d')));
       for (final name in missing) {
         final kernel = File('${temporary.path}/program.dill-$name.dilp');
         if (!kernel.existsSync()) {
@@ -199,7 +200,7 @@ class PackageKernels {
           _unreachedMarker(name, used[name]!).createSync();
           continue;
         }
-        final libraries = {...used[name]!, ...earlier[name]!}.toList()..sort();
+        final libraries = (reached[name] ?? used[name]!).toList()..sort();
         final target = '${_directory.path}/$name-${_keys[name]}-${stableHash(libraries)}.dilp';
         // The list first, a kernel without one would count as empty.
         File('${kernel.path}.libraries').writeAsStringSync(libraries.join('\n'));
@@ -238,6 +239,8 @@ class PackageKernels {
       packageConfigPath,
       '--output-dill',
       '${temporary.path}/program.dill',
+      '--depfile',
+      '${temporary.path}/program.dill.d',
       main.path,
     ];
     if (Platform.isWindows) {
@@ -275,6 +278,15 @@ String? unpinnedFiles(Sdk sdk, PackageConfig config, String name) {
         stableHash([file.path.substring(lib.path.length), String.fromCharCodes(file.readAsBytesSync())]),
   ]..sort();
   return stableHash(files);
+}
+
+/// The files a compile read, from its depfile `<output>: <input> <input>`,
+/// which escapes a space in a path with a backslash.
+List<String> depfileInputs(File depfile) {
+  final content = depfile.readAsStringSync();
+  final inputs = content.substring(content.indexOf(': ') + 2).trim();
+  return [for (final path in inputs.split(RegExp(r'(?<!\\) '))) path.replaceAll(r'\ ', ' ').replaceAll(r'\\', r'\')]
+    ..removeWhere((it) => it.isEmpty);
 }
 
 /// The libraries a cached package kernel holds.
