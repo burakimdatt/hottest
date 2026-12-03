@@ -25,24 +25,22 @@ int cacheCommand(List<String> args) {
         stdout.writeln('  empty');
         return 0;
       }
-      for (final dir in root.listSync().whereType<Directory>().toList()..sort((a, b) => a.path.compareTo(b.path))) {
-        stdout.writeln(
-          '  ${formatSize(bytesIn(dir)).padLeft(9)}  ${dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty)}',
-        );
+      var total = 0;
+      for (final entry in _ownEntries(root)..sort((a, b) => a.path.compareTo(b.path))) {
+        final bytes = entry is Directory ? bytesIn(entry) : 0;
+        total += bytes;
+        stdout.writeln('  ${formatSize(bytes).padLeft(9)}  ${_nameOf(entry)}');
       }
-      stdout.writeln('  ${formatSize(bytesIn(root)).padLeft(9)}  in all');
+      stdout.writeln('  ${formatSize(total).padLeft(9)}  in all');
       return 0;
     case ['clean']:
       final root = Directory(cacheRoot);
-      final freed = root.existsSync() ? bytesIn(root) : 0;
-      if (root.existsSync()) {
-        for (final entity in root.listSync()) {
-          if (entity.path != _maxSizeFile.path) {
-            entity.deleteSync(recursive: true);
-          }
-        }
+      try {
+        stdout.writeln('Deleted ${formatSize(cleanCache(root))} in ${root.path}');
+      } on FileSystemException catch (error) {
+        stderr.writeln('Could not delete ${error.path}: ${error.osError?.message ?? error.message}');
+        return 1;
       }
-      stdout.writeln('Deleted ${formatSize(freed)} in ${root.path}');
       return 0;
     case ['max-size']:
       stdout.writeln(formatSize(maxCacheBytes));
@@ -67,6 +65,38 @@ int cacheCommand(List<String> args) {
   }
 }
 
+/// Deletes what hottest put into [root] and returns how many bytes that
+/// freed. Keeps the `max_size` setting and anything else in there.
+int cleanCache(Directory root) {
+  if (!root.existsSync()) {
+    return 0;
+  }
+  var freed = 0;
+  for (final entry in _ownEntries(root)) {
+    if (entry is Directory) {
+      freed += bytesIn(entry);
+    }
+    // A link goes, not what it points to.
+    entry.deleteSync(recursive: entry is Directory);
+  }
+  return freed;
+}
+
+/// What hottest puts into the cache, so `clean` deletes nothing else that
+/// happens to be there, the `max_size` setting included.
+List<FileSystemEntity> _ownEntries(Directory root) {
+  return [
+    for (final entry in root.listSync(followLinks: false))
+      if (const {'analysis', 'kernel', 'packages', 'native'}.contains(_nameOf(entry)) ||
+          _nameOf(entry).startsWith('dart-'))
+        entry,
+  ];
+}
+
+/// The last segment of [entry]'s path, which ends in `\` on Windows when
+/// it comes from a listing.
+String _nameOf(FileSystemEntity entry) => baseName(entry.path.replaceFirst(RegExp(r'[/\\]$'), ''));
+
 /// The size the cache keeps to.
 int get maxCacheBytes {
   try {
@@ -84,8 +114,8 @@ int packageKernelBudget() {
     return maxCacheBytes;
   }
   final others = [
-    for (final entity in root.listSync())
-      if (entity is Directory && !entity.path.endsWith('packages')) bytesIn(entity),
+    for (final entry in _ownEntries(root))
+      if (entry is Directory && _nameOf(entry) != 'packages') bytesIn(entry),
   ];
   return maxCacheBytes - others.fold(0, (a, b) => a + b);
 }
@@ -107,10 +137,21 @@ void keepRecentPackageKernels(Directory directory, {required int maxBytes}) {
   }
 }
 
+/// The bytes of the files in [directory], without following links, and
+/// without those that a running hottest deletes meanwhile or that can't be
+/// read.
 int bytesIn(Directory directory) {
   var bytes = 0;
-  for (final file in directory.listSync(recursive: true).whereType<File>()) {
-    bytes += file.lengthSync();
+  try {
+    for (final file in directory.listSync(recursive: true, followLinks: false).whereType<File>()) {
+      try {
+        bytes += file.lengthSync();
+      } on FileSystemException {
+        // Gone or unreadable, it takes no space worth counting.
+      }
+    }
+  } on FileSystemException {
+    // An unreadable folder: the size of what was listed until then.
   }
   return bytes;
 }
@@ -123,7 +164,9 @@ int? parseSize(String size) {
   }
   // '' finds itself at 0 in any string, plain bytes are unit 0.
   final unit = ' kmgt'.indexOf(match.group(2)!.toLowerCase().padLeft(1));
-  return (double.parse(match.group(1)!) * (1 << (10 * unit))).round();
+  final bytes = double.parse(match.group(1)!) * (1 << (10 * unit));
+  // Far beyond any disk, and beyond an int before that.
+  return bytes < (1 << 60) ? bytes.round() : null;
 }
 
 String formatSize(int bytes) {

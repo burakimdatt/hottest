@@ -84,7 +84,8 @@ String packageName() {
 String get cacheRoot {
   final env = Platform.environment;
   final xdg = env['XDG_CACHE_HOME'];
-  if (xdg != null) {
+  // Empty counts as unset, like `${XDG_CACHE_HOME:-...}` in bin/hottest.
+  if (xdg != null && xdg.isNotEmpty) {
     return '$xdg/hottest';
   }
   // Only Git Bash sets HOME on Windows, and Windows cleans its temp folder.
