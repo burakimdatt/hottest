@@ -35,7 +35,8 @@ hottest publishes three comparisons, each for its own question.
 - **CI.** `--ci` sets `CI=true` for both runners, which CI servers set.
   hottest then fills a cache it found from an earlier job before it ends, inside the time, instead of in the background, and fills none without one.
   Most CI jobs keep no cache, `cold` measures that; `cached` shows what each runner gains from one.
-  [benchmark.yml](../.github/workflows/benchmark.yml) runs it on GitHub Actions or Blacksmith runners, one job per fixture and runner.
+  [benchmark.yml](../.github/workflows/benchmark.yml) runs it on GitHub Actions or [Phiber CI](https://github.com/phntmext/phiber-ci) runners, one job per fixture and runner.
+  Phiber CI only serves private repositories of the phntmext org, so it runs from the private mirror `phntmext/hottest-benchmark`.
 
 ### Top pub.dev packages
 

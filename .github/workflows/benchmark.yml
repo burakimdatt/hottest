@@ -7,7 +7,7 @@ on:
     inputs:
       runners:
         description: Runner labels, a JSON list
-        default: '["ubuntu-latest", "blacksmith-4vcpu-ubuntu-2404", "blacksmith-16vcpu-ubuntu-2404"]'
+        default: '["phiber-8vcpu-ubuntu-2404"]'
       concurrency:
         description: 'A JSON list of: "default" for the default of each runner, "cpus" for one per CPU for both, or a number for both'
         default: '["default"]'
@@ -60,6 +60,9 @@ jobs:
       BENCHMARK_RUNNER: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Linux packages
+        # Phiber CI's image, unlike ubuntu-latest, has only the basics.
+        run: sudo apt-get update && sudo apt-get install -y xz-utils zip libglu1-mesa
       - name: Flutter ${{ inputs.flutter }}
         run: |
           # A git checkout, which run.dart patches for Skia Gold and restores.
