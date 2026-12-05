@@ -144,7 +144,8 @@ void cloneOrCopy(File from, String to) {
     final source = _cString(from.path);
     final target = _cString(to);
     try {
-      if (clonefile(source, target, 0) == 0) {
+      // CLONE_ACL keeps the ACL of [from], as File.copySync does.
+      if (source != nullptr && target != nullptr && clonefile(source, target, _cloneAcl) == 0) {
         return;
       }
     } finally {
@@ -173,10 +174,17 @@ final Pointer<Uint8> Function(int size) _malloc = DynamicLibrary.process()
 final void Function(Pointer<Uint8> pointer) _free = DynamicLibrary.process()
     .lookupFunction<Void Function(Pointer<Uint8>), void Function(Pointer<Uint8>)>('free');
 
-/// [string] NUL terminated in memory from malloc, for [_free].
+/// `CLONE_ACL` of `<sys/clonefile.h>`.
+const _cloneAcl = 0x0004;
+
+/// [string] NUL terminated in memory from malloc, for [_free], or
+/// [nullptr] when malloc has none.
 Pointer<Uint8> _cString(String string) {
   final bytes = utf8.encode(string);
   final pointer = _malloc(bytes.length + 1);
+  if (pointer == nullptr) {
+    return pointer;
+  }
   pointer.asTypedList(bytes.length + 1)
     ..setAll(0, bytes)
     ..[bytes.length] = 0;
