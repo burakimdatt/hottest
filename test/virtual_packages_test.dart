@@ -59,7 +59,7 @@ void main() {
     expect(virtual.fileOf(Uri.parse('package:core/core.dart')), isNull);
     expect(
       virtual.inPaths('org-dartlang-root:///app/lib/a.dart:3:7: Error\norg-dartlang-root:///packages/core/lib/b.dart'),
-      'lib/a.dart:3:7: Error\n${virtual.root}${Platform.pathSeparator}packages/core/lib/b.dart',
+      'lib/a.dart:3:7: Error\n${virtual.fileOf(Uri.parse('org-dartlang-root:///packages/core/lib/b.dart'))}',
     );
   });
 }

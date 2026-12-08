@@ -86,7 +86,9 @@ class VirtualPackages {
   /// files: relative to the current directory when they are below it.
   String inPaths(String text) {
     final here = currentDirectory.isEmpty ? _prefix : '$_prefix$currentDirectory/';
-    return text.replaceAll(here, '').replaceAll(_prefix, withSlash(root));
+    return text
+        .replaceAll(here, '')
+        .replaceAllMapped(RegExp('${RegExp.escape(_prefix)}[^\\s:]+'), (match) => fileOf(Uri.parse(match[0]!))!);
   }
 }
 
