@@ -3,8 +3,8 @@
 hottest compiles all test files into one program, a kernel (`.dill`), and avoids compiling it again wherever it can.
 It tries three caches in order and falls back to a cold compile only when all three miss.
 
-This describes the branch `shared-project-kernel`, which shares the project's kernel between checkouts.
-On `main`, level 2 works only for the same checkout path.
+All checkouts of a project share its kernel: a new worktree, a fresh clone or a CI job starts from the one another checkout compiled.
+Up to hottest 0.1.0, level 2 worked only for the same checkout path.
 
 ## What each kernel file contains
 
@@ -78,21 +78,31 @@ After each compile it copies its own `entry.dill` back, replacing what was there
   When nothing changed it skips the compiler and leaves `entry.dill` and the project kernel alone.
   `--watch` rewrites `entry.dill` on every save and never stores a project kernel.
 
-**Key:** SDK, compile flags including `--dart-define`, the content of `pubspec.lock`, and the current directory relative to the repository root (relevant for a package inside a monorepo).
+**Key:** SDK path, compile flags including `--dart-define`, the content of `pubspec.lock`, and the current directory relative to the repository root (relevant for a package inside a monorepo).
 The checkout path is not part of the key.
+
+A looser key would hit more often, but each hit it adds is slower than the miss it replaces.
+Measured on lichess, where a cold compile takes 16.2 s:
+
+| Key without | Situation it would hit | Compile on that hit | Compile on the miss instead |
+| --- | --- | --- | --- |
+| SDK path, with its version instead | the same Flutter version at another path | 17.8 s | 16.6 s, cold |
+| `pubspec.lock`, with the package's name instead | `http`, `intl` or `path` at another version | 17.5–17.7 s | 7.7–10.9 s from package kernels |
+
+The frontend server finds Flutter's packages or the bumped package at other paths and recompiles about everything, after reading a kernel it can't use.
 
 **Why the path doesn't matter any more.**
 A kernel names every library by two URIs.
 
-| Library | Import URI | File URI on `main` | File URI on this branch |
+| Library | Import URI | File URI up to 0.1.0 | File URI now |
 | --- | --- | --- | --- |
 | `lib/src/foo.dart` | `package:app/src/foo.dart` | `file:///Users/me/app-a/lib/src/foo.dart` | `org-dartlang-root:///lib/src/foo.dart` |
 | `test/foo_test.dart` | `file:///Users/me/app-a/test/foo_test.dart` | same | same |
 
-On `main`, checkout B finds A's `lib/` libraries pointing at A's files.
-The compiler sees that `package:app` now resolves elsewhere and recompiles all of them, so A's kernel is useless to B.
+Up to 0.1.0, checkout B found A's `lib/` libraries pointing at A's files.
+The compiler saw that `package:app` now resolved elsewhere and recompiled all of them, so A's kernel was useless to B.
 
-This branch gives the compiler a rewritten package config (`build/hottest/virtual_package_config.json`) in which the project's own packages live under `org-dartlang-root:///`, plus `--filesystem-root <repository root>`.
+hottest gives the compiler a rewritten package config (`build/hottest/virtual_package_config.json`) in which the project's own packages live under `org-dartlang-root:///`, plus `--filesystem-root <repository root>`.
 The `lib/` libraries then have the same URI in every checkout, so B reuses A's kernel and recompiles only the `lib/` files whose content differs.
 
 **What stays real:**
@@ -106,10 +116,11 @@ The `lib/` libraries then have the same URI in every checkout, so B reuses A's k
   That was what broke the first attempt, which made the test files virtual too (`9fb3e33`, reverted in `920deaf`).
 - **Compile errors** are mapped back to `lib/src/foo.dart:7:17`.
 
-**Side effect: test timings travel along.**
-The test durations of the last run are stored next to the project kernel.
-A new worktree therefore starts the longest tests first and splits them across the workers by time, instead of running them in declaration order.
-On lichess that took the tests phase from 50.8 s to 41.7 s, so a new worktree went from 61.9 s to 49.6 s in all.
+**Test timings have a looser key.**
+The test durations of the last run are stored per project, keyed only by the root package's name and the current directory relative to the repository root, in `kernel/project-<key>.timings.json`.
+A run without timings of its own, in a new worktree or after `rm -rf build`, therefore starts the longest tests first and splits them across the workers by time, instead of running them in declaration order.
+That holds even when the kernel misses, after a dependency bump, a Flutter upgrade or with other `--dart-define`s: timings only order the tests, stale ones can't make a run wrong.
+On lichess the tests phase takes 40.2 s with timings and 51.5 s without.
 
 ## Level 3: package kernels
 
@@ -150,19 +161,21 @@ afterwards: store the project kernel, fill missing package kernels
 | --- | --- | --- | --- | --- |
 | Rerun, nothing changed | 1 | 0 ms | 57.2 s | see the oddity below |
 | One test file edited | 1 | 2.4 s | 59.4 s | |
-| `rm -rf build` in the same checkout | 2 | 2.8 s | 47.1 s | `main` the same |
-| New worktree, same commit | 2 | 3.6 s | 49.6 s | `main`: 7.0 s, 61.9 s from package kernels |
-| New worktree, branch changed `constants.dart` and 3 lib files | 2 | 5.5 s | 50.9 s | `main`: 6.9 s, 61.4 s; the importers of `constants.dart` recompile |
+| `rm -rf build` in the same checkout | 2 | 2.8 s | 47.1 s | 0.1.0 the same |
+| New worktree, same commit | 2 | 3.6 s | 49.6 s | 0.1.0: 7.0 s, 61.9 s from package kernels |
+| New worktree, branch changed `constants.dart` and 3 lib files | 2 | 5.5 s | 50.9 s | 0.1.0: 6.9 s, 61.4 s; the importers of `constants.dart` recompile |
 | New worktree, `http` bumped | 3 | 7.2 s | 61.9 s | 13 kernels missing, then an 18.3 s fill |
 | New worktree, `intl` bumped | 3 | 9.0 s | 63.6 s | 7 kernels missing, then an 18.4 s fill |
 | New worktree, `path` bumped | 3 | 10.5 s | 65.1 s | 60 kernels missing, then an 18.4 s fill |
 | Cache filled only by another project (wger) | 3 | 10.8 s | 65.3 s | 68 of 144 packages hit |
 | Cold, or a Flutter upgrade | cold | 16.5 s | 71.4 s | then an 18.3 s fill, every key changes |
 
-The levels 1 and 3 runs and the cold run have no or other test timings, so their tests take about 51–56 s against 42 s on level 2.
-**Oddity:** a rerun with nothing changed took 57 s, slower than a level 2 run with 47 s, although it compiled nothing.
-2–54 tests per run were flaky, mostly timing-sensitive engine tests in `broadcast_game_screen_test.dart` and `retro_screen_test.dart`, and their retries in fresh workers make the tail longer.
-That is not explained yet.
+The level 3 and cold runs were measured before test timings had their own key, so their tests took about 51–56 s against 42 s on level 2.
+
+**Reruns get slower:** in one worktree a rerun with nothing changed took 48.4 s, a run after `rm -rf build/hottest` 43.5 s.
+The rerun carries over `build/hottest/own_worker.json` and `declares_binding.json`, which change how the files split across the workers, and its 27–60 flaky tests all come from files in `own_worker.json`, which grew from 45 to 72 files over three reruns.
+Without those two files the rerun took 41.1 s with 0–3 flaky tests.
+That is a separate problem of the run history, not of the kernel cache.
 
 ## Corner cases
 
@@ -178,10 +191,12 @@ For two large projects whose code differs completely, every file would be recomp
 
 **`--dart-define` and flags.** They are part of every key, so each flavor has its own kernels.
 
-**Dependency versions.** The lockfile is part of the level 2 key, but the compiler would notice a bump without it.
+**Dependency versions.** The lockfile is part of the level 2 key, although the compiler would notice a bump without it.
 A bumped package lives in another pub cache folder, so its `package:` URIs point elsewhere and it and its importers are recompiled.
-An existing checkout already relies on that after every `pub get`.
-Dropping the lockfile from the key would let a worktree with bumped dependencies start from level 2, but the key then needs a project identity, like the root package's name, so unrelated projects don't share one slot.
+Keyed by the root package's name instead, a worktree with one bumped dependency hits the older kernel, but compiles in 17.5–17.7 s on lichess, against 7.7–10.9 s from the package kernels, so the lockfile stays.
+
+**Another copy of the same SDK.** The SDK's path is part of the key, so a checkout that uses the same Flutter version from another folder, like an fvm `.fvm/flutter_sdk` per project, misses level 2 and level 3.
+Keyed by the version instead it would hit, but compile in 17.8 s against a cold 16.6 s on lichess.
 
 **`--watch`.** Hot reload and the file watcher work with real paths, so `--watch` compiles without the virtual root.
 Switching between `--watch` and a normal run in one checkout recompiles the project's code once.
@@ -201,7 +216,7 @@ A kernel list that disappears while it's being read counts as a miss.
 Everything is bounded by `hottest cache max-size`, 5 GB by default.
 - **Trimming:** package kernels go first, least recently used first.
   `kernel/` keeps the 4 newest project kernels.
-- **Project kernels:** one per key, 184 MiB for lichess, where `main` keeps one per checkout path.
+- **Project kernels:** one per key, 184 MiB for lichess, where 0.1.0 kept one per checkout path.
 - **Package kernels:** 130 MB for lichess's 144 packages, 182 MB for lichess and wger together (204 kernels), since they share 68.
 - **Total after lichess alone:** 349 MB with the analysis helper (35 MB).
 
