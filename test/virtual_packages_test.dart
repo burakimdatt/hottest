@@ -54,7 +54,7 @@ void main() {
     final virtual = appWithPathDependency(temporaryRepository());
     expect(
       virtual.fileOf(Uri.parse('org-dartlang-root:///packages/core/lib/core.dart')),
-      File('${virtual.root}/packages/core/lib/core.dart').path,
+      Uri.directory(virtual.root).resolve('packages/core/lib/core.dart').toFilePath(),
     );
     expect(virtual.fileOf(Uri.parse('package:core/core.dart')), isNull);
     expect(
