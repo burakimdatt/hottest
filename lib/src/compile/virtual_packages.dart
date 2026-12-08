@@ -13,7 +13,7 @@ import 'package:hottest/src/project/paths.dart';
 /// a test that reads its own file from a stack frame or `Platform.script`
 /// finds it.
 class VirtualPackages {
-  VirtualPackages._(this.root, this._config);
+  VirtualPackages._(this.root, this._config, this._current);
 
   static const scheme = 'org-dartlang-root';
   static const _prefix = '$scheme:///';
@@ -24,16 +24,20 @@ class VirtualPackages {
   final String root;
 
   final Map<String, Object?> _config;
+  final String _current;
 
-  static final VirtualPackages current = () {
-    final file = File(packageConfigPath).absolute;
+  static final VirtualPackages current = VirtualPackages.of(File(packageConfigPath), Directory.current);
+
+  /// For the package config [packageConfig] of a run in [current].
+  factory VirtualPackages.of(File packageConfig, Directory current) {
+    final file = packageConfig.absolute;
     final config = (jsonDecode(file.readAsStringSync())! as Map).cast<String, Object?>();
     final packages = (config['packages']! as List).cast<Map>();
     final local = [
       for (final package in packages)
         if (_isRelative(package['rootUri'] as String)) file.uri.resolve(withSlash(package['rootUri'] as String)),
     ];
-    var common = _segments(Directory.current.uri);
+    var common = _segments(current.absolute.uri);
     for (final uri in [file.parent.uri, ...local]) {
       final segments = _segments(uri);
       var shared = 0;
@@ -51,24 +55,24 @@ class VirtualPackages {
         package['rootUri'] = '$_prefix${absolute.substring(rootUri.toString().length)}';
       }
     }
-    return VirtualPackages._(withoutSlash(root), config);
-  }();
+    return VirtualPackages._(withoutSlash(root), config, withoutSlash(current.absolute.path));
+  }
 
   /// Writes the package config that names the project's packages by
   /// [scheme], for the compiler only. The workers resolve `package:` URIs
   /// with the real one.
   String writeConfig() {
     final file = File('$outDir/virtual_package_config.json')..parent.createSync(recursive: true);
-    file.writeAsStringSync(jsonEncode(_config));
+    file.writeAsStringSync(configJson);
     return file.path;
   }
 
+  /// The package config [writeConfig] writes.
+  String get configJson => jsonEncode(_config);
+
   /// The current directory below [root], the same in every checkout of the
   /// project.
-  String get currentDirectory {
-    final current = withoutSlash(Directory.current.path);
-    return current == root ? '' : current.substring(root.length + 1);
-  }
+  String get currentDirectory => _current == root ? '' : _current.substring(root.length + 1);
 
   /// The file of [uri], null when it is not one of [scheme].
   String? fileOf(Uri uri) {
