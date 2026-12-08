@@ -132,13 +132,31 @@ String kernelCachePath(Sdk sdk, Options options) {
       Directory.current.path
     else
       VirtualPackages.current.currentDirectory,
-    sdk.frontendServer,
-    // The defines among them change constants, which a compile from the
-    // kernel keeps.
-    ...compileFlags(sdk, options),
-    if (lockfile.existsSync()) lockfile.readAsStringSync(),
+    // shortcut: measurement switches, HOTTEST_KEY_SDK=version and
+    // HOTTEST_KEY_LOCK=name, removed once the numbers decided.
+    ...switch (Platform.environment['HOTTEST_KEY_SDK']) {
+      'version' => _sdkVersionKey(sdk, options),
+      _ => [sdk.frontendServer, ...compileFlags(sdk, options)],
+    },
+    if (Platform.environment['HOTTEST_KEY_LOCK'] == 'name')
+      packageName()
+    else if (lockfile.existsSync())
+      lockfile.readAsStringSync(),
   ]);
   return '$cacheRoot/kernel/$key.dill';
+}
+
+/// The compile flags with the SDK's place replaced by its version, so
+/// checkouts with their own copy of one SDK share.
+List<String> _sdkVersionKey(Sdk sdk, Options options) {
+  final root = sdk.flutterRoot ?? sdk.dartSdk;
+  final flutterVersion = File('$root/bin/cache/flutter.version.json');
+  return [
+    File('${sdk.dartSdk}/version').readAsStringSync().trim(),
+    if (flutterVersion.existsSync()) flutterVersion.readAsStringSync(),
+    for (final flag in compileFlags(sdk, options))
+      flag.replaceAll(root, '<sdk>').replaceAll(Uri.directory(root).toString(), '<sdk>/'),
+  ];
 }
 
 /// Copies [from] to [to], which must not exist yet. On APFS the copy shares

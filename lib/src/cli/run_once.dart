@@ -123,7 +123,12 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
     fingerprintFile.writeAsStringSync(compileFingerprint(sourcesFile, compileFlags(sdk, options))!);
-    kernelCache.store(dill);
+    // shortcut: measurement switch HOTTEST_STORE_PARTIAL=0, removed once the
+    // numbers decided.
+    final isPartial = options.paths.join() != 'test' || options.excludes.isNotEmpty;
+    if (Platform.environment['HOTTEST_STORE_PARTIAL'] != '0' || !isPartial) {
+      kernelCache.store(dill);
+    }
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
         // CI saves its cache right after the tests, a detached process might
