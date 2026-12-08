@@ -87,7 +87,7 @@ Measured on lichess, where a cold compile takes 16.2 s:
 | Key without | Situation it would hit | Compile on that hit | Compile on the miss instead |
 | --- | --- | --- | --- |
 | SDK path, with its version instead | the same Flutter version at another path | 17.8 s | 16.6 s, cold |
-| `pubspec.lock`, with the package's name instead | `http`, `intl` or `path` at another version | 17.5–17.7 s | 7.7–10.9 s from package kernels |
+| `pubspec.lock`, with the package's name instead | `http`, `intl` or `path` at another version | 17.5 to 17.7 s | 7.7 to 10.9 s from package kernels |
 
 The frontend server finds Flutter's packages or the bumped package at other paths and recompiles about everything, after reading a kernel it can't use.
 
@@ -170,12 +170,7 @@ afterwards: store the project kernel, fill missing package kernels
 | Cache filled only by another project (wger) | 3 | 10.8 s | 65.3 s | 68 of 144 packages hit |
 | Cold, or a Flutter upgrade | cold | 16.5 s | 71.4 s | then an 18.3 s fill, every key changes |
 
-The level 3 and cold runs were measured before test timings had their own key, so their tests took about 51–56 s against 42 s on level 2.
-
-**Reruns get slower:** in one worktree a rerun with nothing changed took 48.4 s, a run after `rm -rf build/hottest` 43.5 s.
-The rerun carries over `build/hottest/own_worker.json` and `declares_binding.json`, which change how the files split across the workers, and its 27–60 flaky tests all come from files in `own_worker.json`, which grew from 45 to 72 files over three reruns.
-Without those two files the rerun took 41.1 s with 0–3 flaky tests.
-That is a separate problem of the run history, not of the kernel cache.
+The level 3 and cold runs were measured before test timings had their own key, so their tests took about 51 to 56 s against 42 s on level 2.
 
 ## Corner cases
 
@@ -193,7 +188,7 @@ For two large projects whose code differs completely, every file would be recomp
 
 **Dependency versions.** The lockfile is part of the level 2 key, although the compiler would notice a bump without it.
 A bumped package lives in another pub cache folder, so its `package:` URIs point elsewhere and it and its importers are recompiled.
-Keyed by the root package's name instead, a worktree with one bumped dependency hits the older kernel, but compiles in 17.5–17.7 s on lichess, against 7.7–10.9 s from the package kernels, so the lockfile stays.
+Keyed by the root package's name instead, a worktree with one bumped dependency hits the older kernel, but compiles in 17.5 to 17.7 s on lichess, against 7.7 to 10.9 s from the package kernels, so the lockfile stays.
 
 **Another copy of the same SDK.** The SDK's path is part of the key, so a checkout that uses the same Flutter version from another folder, like an fvm `.fvm/flutter_sdk` per project, misses level 2 and level 3.
 Keyed by the version instead it would hit, but compile in 17.8 s against a cold 16.6 s on lichess.
