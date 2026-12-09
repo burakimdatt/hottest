@@ -244,7 +244,15 @@ Future<({String? filter, bool restart})> _watchSession(
         final stopwatch = Stopwatch()..start();
         final delta = await compiler.recompile(entry, files);
         if (delta == null) {
-          stdout.writeln('compile failed, fix the error and save again');
+          // A package missing from the package config fails the compile
+          // far from the cause, the user may not have seen the hint at the
+          // pubspec save.
+          try {
+            checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
+            stdout.writeln('compile failed, fix the error and save again');
+          } on UsageException catch (error) {
+            stdout.writeln(error.message);
+          }
           return;
         }
         if (unread.isNotEmpty) {
