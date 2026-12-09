@@ -1078,7 +1078,7 @@ class WorkerPool {
   /// shortcut: misses tests that ran in workers replaced after a crash or
   /// hang, upgrade by collecting before killing a worker.
   Future<List<vm.SourceReport>> coverage(String package) async {
-    final ran = _workers.where((w) => w.isReady && !w.hasExited);
+    final ran = _workers.where((w) => w.isReady && !w.hasExited && !w.isExiting);
     return [..._finishedCoverage, ...await Future.wait(ran.map((w) => w.coverage(package)))];
   }
 

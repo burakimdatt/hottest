@@ -142,6 +142,8 @@ class Worker {
 
   bool get hasExited => _exited;
 
+  bool get isExiting => _exiting != null;
+
   String get log => _log.toString();
 
   void _onLine(String line) {
