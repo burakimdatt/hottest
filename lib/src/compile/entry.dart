@@ -39,6 +39,7 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
   if (flutter) {
     buffer
       ..writeln("import 'dart:io' show Directory, Platform;")
+      ..writeln("import 'dart:ui' as ui;")
       ..writeln("import 'package:flutter_test/flutter_test.dart';")
       ..write(flutterResetImports);
   }
@@ -107,6 +108,13 @@ Future<File> writeEntry(List<String> testFiles, {required Sdk sdk}) async {
     // that wants another one fails to install it, see declareFile.
     buffer
       ..writeln('  bindingType = () => flutter_foundation.BindingBase.debugBindingType()?.toString();')
+      // For the engine of each file, see --isolation=file / --isolation=test.
+      ..writeln('  engineRoute = ui.PlatformDispatcher.instance.defaultRouteName;')
+      ..writeln('  registerPort = (name, port) {')
+      ..writeln('    ui.IsolateNameServer.removePortNameMapping(name);')
+      ..writeln('    ui.IsolateNameServer.registerPortWithName(port, name);')
+      ..writeln('  };')
+      ..writeln('  lookupPort = ui.IsolateNameServer.lookupPortByName;')
       ..writeln("  if (Platform.environment['HOTTEST_DEFAULT_BINDING'] == 'true') {")
       ..writeln('    TestWidgetsFlutterBinding.ensureInitialized();')
       ..writeln('  }');

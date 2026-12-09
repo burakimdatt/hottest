@@ -36,12 +36,14 @@ import 'hybrid.dart';
 /// be confused with it.
 const String protocolPrefix = '\u0001HOTTEST ';
 
-/// Runs inside a `flutter_tester` process, started by `bin/hottest.dart`.
+/// Runs inside a `flutter_tester` or `dart` process, started by
+/// `bin/hottest.dart`.
 ///
 /// Declares all tests once, then runs the test indices the coordinator sends
 /// on stdin, one at a time, in this warm process:
 ///
-/// - stdin: `RUN <index>`, `REDECLARE` (after a hot reload) or `EXIT`
+/// - stdin: `RUN <index>`, `CLOSE_ENGINE`, `REDECLARE` (after a hot reload)
+///   or `EXIT`
 /// - stdout: `READY <json>` with name and declaration of each test and the
 ///   files that need another binding, `RESULT <json>`, with the test
 ///   binding when a test or the declaration before it installed one
@@ -66,7 +68,9 @@ void startNetwork() {
 Future<void> runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
-) {
+) => _runInZone(() => _runWorker(testMain, testExecutable));
+
+Future<void> _runInZone(Future<void> Function() body) {
   // The binding reports a failure after the test completed, outside the
   // test's zone. Unhandled, that error would kill the flutter_tester process.
   final done = Completer<void>();
@@ -75,14 +79,25 @@ Future<void> runWorker(
   // would exit. flutter test's channel to the runner keeps it open.
   final keepAlive = RawReceivePort();
   unawaited(done.future.whenComplete(keepAlive.close));
-  runZonedGuarded(() => _runWorker(testMain, testExecutable).then(done.complete), (error, stack) {
-    final errors = _currentErrors;
-    if (errors != null) {
-      errors.add('$error\n$stack');
-    } else {
-      stderr.writeln('Uncaught outside a test: $error\n$stack');
-    }
-  });
+  runZonedGuarded(
+    () => body().then(
+      done.complete,
+      onError: (Object error, StackTrace stack) {
+        stderr.writeln('Worker failed: $error\n$stack');
+        if (!done.isCompleted) {
+          done.completeError(error, stack);
+        }
+      },
+    ),
+    (error, stack) {
+      final errors = _currentErrors;
+      if (errors != null) {
+        errors.add('$error\n$stack');
+      } else {
+        stderr.writeln('Uncaught outside a test: $error\n$stack');
+      }
+    },
+  );
   return done.future;
 }
 
@@ -143,6 +158,208 @@ class _NoNetwork extends HttpOverrides {
 /// The type of the test binding installed so far, set by the entry of a
 /// Flutter project, which reports it so files of one binding share workers.
 String? Function()? bindingType;
+
+/// The route of the Flutter engine this isolate runs in, set by the entry of
+/// a Flutter project. `/` in the worker's own engine, see [_isolation]
+/// for the others.
+String engineRoute = '/';
+
+/// dart:ui's IsolateNameServer, which this file can't import, set by the
+/// entry of a Flutter project. A spawned engine finds the port of its worker
+/// through it.
+void Function(String name, SendPort port)? registerPort;
+SendPort? Function(String name)? lookupPort;
+
+/// `--isolation`: `shared` (default), `file` (a lightweight Flutter engine or
+/// Dart isolate per file inside the warm worker), or `test` (one per test,
+/// running the file's main and setUpAll before each test). The spawned
+/// isolate joins the worker's isolate group, so it shares the compiled code
+/// and a hot reload, and starts with the statics and the binding of a fresh
+/// process.
+final String _isolation = Platform.environment['HOTTEST_ISOLATION'] ?? 'shared';
+final bool _isolatePerFile = _isolation == 'file' || _isolation == 'test';
+final bool _isolatePerTest = _isolation == 'test';
+
+/// Working directory the worker started in, restored between test files and
+/// before spawning a new engine or isolate so a test that changes
+/// `Directory.current` cannot affect later files.
+String? _initialDirectory;
+
+void _resetDirectory() {
+  final dir = _initialDirectory;
+  if (dir == null) {
+    return;
+  }
+  try {
+    if (Directory.current.path == dir) {
+      return;
+    }
+  } on FileSystemException {
+    // The previous working directory was deleted.
+  }
+  Directory.current = dir;
+}
+
+typedef _DartEngineStart = ({
+  String file,
+  SendPort replies,
+  Future<void> Function() testMain,
+  Future<void> Function(Future<void> Function() testMain) testExecutable,
+});
+
+void _startDartEngine(_DartEngineStart start) {
+  startNetwork();
+  unawaited(
+    _runInZone(
+      () => _runWorker(
+        start.testMain,
+        start.testExecutable,
+        dartEngineFile: start.file,
+        dartEngineReplies: start.replies,
+      ),
+    ).catchError((Object error, StackTrace stack) {
+      start.replies.send(['ERROR', '$error\n$stack']);
+      Isolate.current.kill();
+    }),
+  );
+}
+
+/// The route of the engine that runs the tests of a file, followed by the
+/// file.
+const _fileEnginePrefix = 'hottest-file:';
+
+/// flutter_tester's `Spawn(entrypoint, route)`, which starts an engine that
+/// runs [entrypoint] with [route] as its default route name.
+final void Function(Pointer<Uint8> entrypoint, Pointer<Uint8> route) _spawnEngine = DynamicLibrary.process()
+    .lookupFunction<Void Function(Pointer<Uint8>, Pointer<Uint8>), void Function(Pointer<Uint8>, Pointer<Uint8>)>(
+      'Spawn',
+    );
+
+/// [text] as a C string, never freed: the engine may keep it.
+Pointer<Uint8> _cString(String text) {
+  final bytes = utf8.encode(text);
+  final pointer = _malloc(bytes.length + 1).cast<Uint8>();
+  pointer.asTypedList(bytes.length + 1)
+    ..setAll(0, bytes)
+    ..[bytes.length] = 0;
+  return pointer;
+}
+
+final Pointer<Void> Function(int size) _malloc = DynamicLibrary.process()
+    .lookupFunction<Pointer<Void> Function(IntPtr), Pointer<Void> Function(int)>('malloc');
+
+/// The engine or isolate of one file in a worker with [_isolatePerFile], seen
+/// from the worker.
+class _FileEngine {
+  _FileEngine._(this.file, this._replies, this._iterator, this._commands, this._isolate, this._onExit, this._exited);
+
+  /// Spawns the engine or isolate for [file] and waits until it declared the
+  /// file.
+  static Future<_FileEngine> spawn(
+    String file,
+    Future<void> Function() testMain,
+    Future<void> Function(Future<void> Function() testMain) testExecutable,
+  ) async {
+    final replies = ReceivePort();
+    Isolate? isolate;
+    ReceivePort? onExit;
+    final exited = Completer<void>();
+    if (registerPort != null) {
+      final route = '$_fileEnginePrefix$file';
+      registerPort!(route, replies.sendPort);
+      _spawnEngine(_cString('main'), _cString(route));
+    } else {
+      onExit = ReceivePort();
+      unawaited(
+        onExit.first.then((_) {
+          if (!exited.isCompleted) {
+            exited.complete();
+          }
+        }),
+      );
+      isolate = await Isolate.spawn<_DartEngineStart>(
+        _startDartEngine,
+        (file: file, replies: replies.sendPort, testMain: testMain, testExecutable: testExecutable),
+        onExit: onExit.sendPort,
+        errorsAreFatal: false,
+      );
+    }
+    final iterator = StreamIterator(replies);
+    try {
+      final hasFirst = await Future.any<bool>([iterator.moveNext(), exited.future.then((_) => false)]);
+      if (!hasFirst) {
+        throw StateError('the engine of $file ended before it started');
+      }
+      final [firstType as String, firstPayload] = iterator.current! as List<Object?>;
+      if (firstType == 'ERROR') {
+        throw StateError('the engine of $file failed: $firstPayload');
+      }
+      if (firstType != 'PORT') {
+        throw StateError('the engine of $file sent $firstType, expected PORT');
+      }
+      final commands = firstPayload! as SendPort;
+      final engine = _FileEngine._(file, replies, iterator, commands, isolate, onExit, exited);
+      await engine._next('READY');
+      return engine;
+    } catch (_) {
+      onExit?.close();
+      replies.close();
+      isolate?.kill(priority: Isolate.immediate);
+      rethrow;
+    }
+  }
+
+  final String file;
+  final ReceivePort _replies;
+  final StreamIterator<Object?> _iterator;
+  final SendPort _commands;
+  final Isolate? _isolate;
+  final ReceivePort? _onExit;
+  final Completer<void> _exited;
+
+  Future<Map<String, Object?>> _next(String type) async {
+    final hasNext = await Future.any<bool>([_iterator.moveNext(), _exited.future.then((_) => false)]);
+    if (!hasNext) {
+      throw StateError('the engine of $file ended');
+    }
+    final [got as String, payload] = _iterator.current! as List<Object?>;
+    if (got == 'ERROR') {
+      throw StateError('the engine of $file failed: $payload');
+    }
+    if (got != type) {
+      throw StateError('the engine of $file sent $got, expected $type');
+    }
+    return (payload! as Map<Object?, Object?>).cast<String, Object?>();
+  }
+
+  /// The positions in [file] of the tests this engine ran, in order.
+  final List<int> positions = [];
+
+  /// Whether it ran the file's tests from the first one in order, as
+  /// flutter test / dart test does, so a failure here is one they have too.
+  bool get ranInOrder => positions.indexed.every((it) => it.$1 == it.$2);
+
+  /// Runs the test at [position] of [file] and returns its RESULT.
+  Future<Map<String, Object?>> run(int index, int position) {
+    positions.add(position);
+    _commands.send('RUN $index $position $file');
+    return _next('RESULT');
+  }
+
+  /// Runs the file's tearDownAlls and ends the engine or isolate.
+  Future<void> close() async {
+    try {
+      if (!_exited.isCompleted) {
+        _commands.send('EXIT');
+        await Future.any<void>([_next('BYE'), _exited.future]);
+      }
+    } finally {
+      _onExit?.close();
+      _replies.close();
+      _isolate?.kill(priority: Isolate.immediate);
+    }
+  }
+}
 
 /// `--tags`, which a test's tags must all match, and `--exclude-tags`, of
 /// which none may match, like `flutter test`. A test they leave out is not
@@ -286,6 +503,8 @@ Future<void> declareFile(
     }
     _otherBinding.add(path);
     return;
+  } finally {
+    _resetDirectory();
   }
   _filePaths.add(path);
   _fileGroups.add(declarer.build());
@@ -363,8 +582,51 @@ class _RecordingDeclarer implements Declarer {
 
 Future<void> _runWorker(
   Future<void> Function() testMain,
-  Future<void> Function(Future<void> Function() testMain) testExecutable,
-) async {
+  Future<void> Function(Future<void> Function() testMain) testExecutable, {
+  String? dartEngineFile,
+  SendPort? dartEngineReplies,
+}) async {
+  // In the engine or isolate of one file, see _isolation, which declares
+  // only that file and takes its commands from the worker's isolate instead
+  // of stdin.
+  final engineFile =
+      dartEngineFile ??
+      (engineRoute.startsWith(_fileEnginePrefix) ? engineRoute.substring(_fileEnginePrefix.length) : null);
+  SendPort? worker;
+  ReceivePort? engineCommands;
+  if (engineFile != null) {
+    _declaring = {engineFile};
+    _locate = false;
+    worker = dartEngineReplies ?? lookupPort!(engineRoute)!;
+    engineCommands = ReceivePort();
+    worker.send(['PORT', engineCommands.sendPort]);
+  } else {
+    _initialDirectory = Directory.current.path;
+  }
+  // The worker's own isolate passes each file's tests on to its engine or
+  // isolate.
+  final relaying = engineFile == null && _isolatePerFile;
+  if (relaying && registerPort != null) {
+    // An older flutter_tester has no Spawn, and the worker would hang.
+    if (!DynamicLibrary.process().providesSymbol('Spawn')) {
+      stderr.writeln(
+        "--isolation=$_isolation: this Flutter's flutter_tester can't spawn engines, "
+        'a Flutter with flutter test --experimental-faster-testing can',
+      );
+      exit(1);
+    }
+  }
+  _FileEngine? engine;
+  Future<void> closeEngine() async {
+    final current = engine;
+    engine = null;
+    try {
+      await current?.close();
+    } finally {
+      _resetDirectory();
+    }
+  }
+
   final tests = <({Test test, List<Group> groups, String name})>[];
   // The indices in tests of each file's tests, in the order it declares them.
   final testsOfFile = <String, List<int>>{};
@@ -476,6 +738,10 @@ Future<void> _runWorker(
   var reportedBinding = bindingType?.call();
 
   void send(String type, Object payload) {
+    if (worker != null) {
+      worker.send([type, payload]);
+      return;
+    }
     stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
   }
 
@@ -490,13 +756,23 @@ Future<void> _runWorker(
     if (bindingType != null) 'widgetFree': _widgetFree(),
   });
 
-  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+  final commands = engineCommands?.cast<String>() ?? stdin.transform(utf8.decoder).transform(const LineSplitter());
+  // File of the last test that ran in this worker, to reset Directory.current
+  // when switching between files in shared-worker mode.
+  String? lastTestFile;
+  await for (final line in commands) {
     if (line == 'EXIT') {
       break;
+    }
+    if (line == 'REDECLARE' || line.startsWith('DECLARE ')) {
+      // Its declarations are of the code before the reload.
+      await closeEngine();
     }
     if (line == 'REDECLARE') {
       // Any worker can be the first after a replacement.
       _locate = true;
+      lastTestFile = null;
+      _resetDirectory();
       suite = await declare();
       setUpAllDone.clear();
       send('READY', {
@@ -517,7 +793,57 @@ Future<void> _runWorker(
       });
       continue;
     }
+    if (line == 'CLOSE_ENGINE') {
+      await closeEngine();
+      send('ENGINE_CLOSED', const {});
+      continue;
+    }
     if (!line.startsWith('RUN ')) {
+      continue;
+    }
+    if (relaying) {
+      final parts = line.substring(4).split(' ');
+      final index = int.parse(parts[0]);
+      final String file;
+      final int position;
+      if (parts.length > 2) {
+        position = int.parse(parts[1]);
+        file = parts.sublist(2).join(' ');
+      } else {
+        file = _fileOf(tests[index].groups) ?? '';
+        position = testsOfFile[file]!.indexOf(index);
+      }
+      try {
+        if (engine?.file != file) {
+          await closeEngine();
+          engine = await _FileEngine.spawn(file, testMain, testExecutable);
+        }
+        // The engine's binding is its own, the worker's stays as it reported.
+        final result = {...await engine!.run(index, position)}
+          ..remove('binding')
+          ..remove('bindingWhileDeclaring');
+        final failed = (result['errors']! as List).isNotEmpty && result['skipped'] != true;
+        if (failed) {
+          result['ranAlone'] = engine!.positions.length == 1;
+          result['ranInOrder'] = engine!.ranInOrder;
+        }
+        send('RESULT', result);
+        if (_isolatePerTest) {
+          await closeEngine();
+        }
+      } on Object catch (error, stack) {
+        try {
+          await closeEngine();
+        } on Object {
+          engine = null;
+          _resetDirectory();
+        }
+        send('RESULT', {
+          'index': index,
+          'ms': 0,
+          'errors': ['engine for $file failed: $error\n$stack'],
+        });
+      }
       continue;
     }
     var bindingWhileDeclaring = false;
@@ -569,6 +895,11 @@ Future<void> _runWorker(
       send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true, ...bindingChange()});
       continue;
     }
+    final testFile = _fileOf(groups);
+    if (testFile != lastTestFile) {
+      _resetDirectory();
+      lastTestFile = testFile;
+    }
     final output = StringBuffer();
     final cpuStart = _threadCpuMicros();
     final stopwatch = Stopwatch()..start();
@@ -612,10 +943,18 @@ Future<void> _runWorker(
     });
   }
 
+  await closeEngine();
   for (final (:test, :groups) in tearDownAlls.reversed) {
     await runLive(test, groups, StringBuffer());
   }
   send('BYE', const {});
+  if (engineCommands != null) {
+    // Only this engine ends, a timer or port a test left open keeps it
+    // from ending by itself.
+    engineCommands.close();
+    Isolate.current.kill();
+    return;
+  }
   exit(0);
 }
 

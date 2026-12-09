@@ -55,12 +55,59 @@ jobs:
           # Compiled, the second run starts from the cached kernel.
           dart ../hottest/bin/hottest.dart
 
+      - name: Run each file of a Flutter app in an engine of its own
+        working-directory: app
+        run: |
+          # Two files that each expect a static at its start value, in one
+          # worker: only a fresh engine per file passes both without a retry.
+          echo 'int count = 0;' > lib/counter.dart
+          for name in a b; do
+            cat > "test/${name}_static_test.dart" <<'EOF'
+          import 'package:app/counter.dart';
+          import 'package:flutter_test/flutter_test.dart';
+
+          void main() {
+            test('starts with the statics of a fresh process', () {
+              expect(count, 0);
+              count++;
+            });
+          }
+          EOF
+          done
+          dart ../hottest/bin/hottest.dart --isolation=file --workers=1 | tee hottest.log
+          ! grep -q flaky hottest.log
+
       - name: Run a Dart package's tests
         run: |
           dart create --no-pub --template=package package
           cd package
           dart pub get
           dart ../hottest/bin/hottest.dart
+
+      - name: Run each file of a Dart package in an isolate of its own
+        working-directory: package
+        run: |
+          # Two files that each expect a static at its start value and the
+          # original working directory, in one worker.
+          echo 'int count = 0;' > lib/counter.dart
+          for name in a b; do
+            cat > "test/${name}_static_test.dart" <<'EOF'
+          import 'dart:io';
+          import 'package:package/counter.dart';
+          import 'package:test/test.dart';
+
+          void main() {
+            test('starts with the statics and cwd of a fresh process', () {
+              expect(count, 0);
+              count++;
+              expect(File('pubspec.yaml').existsSync(), isTrue);
+              Directory.current = Directory.systemTemp;
+            });
+          }
+          EOF
+          done
+          dart ../hottest/bin/hottest.dart --isolation=file --workers=1 | tee hottest.log
+          ! grep -q flaky hottest.log
 
   # The oldest Flutter that hottest runs the tests of, see the README. hottest
   # itself runs on the newest Dart.

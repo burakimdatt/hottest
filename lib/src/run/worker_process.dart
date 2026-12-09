@@ -26,6 +26,8 @@ class Worker {
     _process.stderr.transform(utf8.decoder).listen(_log.write);
     _process.exitCode.then((code) {
       _exited = true;
+      _engineClosed?.complete();
+      _engineClosed = null;
       if (!_ready.isCompleted) {
         _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log'));
       }
@@ -63,6 +65,7 @@ class Worker {
           if (files != null) 'HOTTEST_FILES': files.join('\n'),
           if (!locate) 'HOTTEST_LOCATE': 'false',
           if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
+          if (options.isolatePerFile) 'HOTTEST_ISOLATION': options.isolation.name,
         },
       );
       return Worker._(id, process);
@@ -101,6 +104,7 @@ class Worker {
         if (files != null) 'HOTTEST_FILES': files.join('\n'),
         if (!locate) 'HOTTEST_LOCATE': 'false',
         if (defaultBinding) 'HOTTEST_DEFAULT_BINDING': 'true',
+        if (options.isolatePerFile) 'HOTTEST_ISOLATION': options.isolation.name,
         if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
         if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
       },
@@ -116,6 +120,25 @@ class Worker {
   /// Results of the tests sent to the worker, in the order it runs them.
   final Queue<Completer<TestResult>> _pending = Queue();
   final _bye = Completer<void>();
+  Completer<void>? _engineClosed;
+
+  /// Closes the worker's current file engine or isolate so its tearDownAll
+  /// runs and releases any resources before another engine starts.
+  Future<void> closeEngine({Duration timeout = const Duration(seconds: 30)}) async {
+    if (_exited) {
+      return;
+    }
+    final closed = _engineClosed = Completer<void>();
+    _process.stdin.writeln('CLOSE_ENGINE');
+    await closed.future.timeout(
+      timeout,
+      onTimeout: () {
+        _engineClosed = null;
+        kill();
+      },
+    );
+  }
+
   final _log = StringBuffer();
   final _vmServiceUri = Completer<Uri>();
   vm.VmService? _service;
@@ -220,6 +243,8 @@ class Worker {
             (map['errors'] as List).cast<String>(),
             map['output'] as String?,
             skipped: map['skipped'] == true,
+            ranAlone: map['ranAlone'] == true,
+            ranInOrder: map['ranInOrder'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
             tearsDown: map['tearsDown'] == true,
             cpuMs: map['cpuMs'] as int?,
@@ -229,6 +254,9 @@ class Worker {
             seq: resultSeq++,
           ),
         );
+      case 'ENGINE_CLOSED':
+        _engineClosed?.complete();
+        _engineClosed = null;
       case 'BYE':
         if (!_bye.isCompleted) {
           _bye.complete();

@@ -211,9 +211,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
     status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
-  reportFailures(names, results);
+  reportFailures(names, results, flutter: sdk.isFlutter);
   reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
-  writeFileReports(options, await pool.locatedDeclarations, results, broken);
+  writeFileReports(options, await pool.locatedDeclarations, results, broken, flutter: sdk.isFlutter);
   final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
@@ -247,9 +247,9 @@ Future<int> _runOnce(Options options, StatusLine status) async {
       stdout.writeln('  $reason');
     }
   }
-  if (flaky > 0 && !options.isolateFiles) {
+  if (flaky > 0 && options.isolation == Isolation.shared) {
     stdout.writeln(
-      '\n--isolate-files runs every file in a worker of its own, like flutter test. '
+      '\n--isolation=file runs every file in a fresh isolate of its own, like flutter test. '
       '--check-static-state looks for static state that tests change.',
     );
   }
