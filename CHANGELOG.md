@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Stops with "Run pub get" when `pubspec.yaml`, `pubspec_overrides.yaml` or `pubspec.lock` names a package that pub get has not added to the package config yet ([#11](https://github.com/passsy/hottest/issues/11)).
   The compile failed far from the cause, with `Couldn't resolve the package`.
